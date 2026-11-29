@@ -33,6 +33,8 @@ AppDetailView::AppDetailView(const PackageSnapshot& pkg) : package(pkg)
         desc = "No description available.";
     this->descLabel->setText(desc);
 
+    this->changelogLabel->setText(package.changelog);
+
     std::string meta;
     if (!package.category.empty())
         meta += "Category: " + package.category + "\n";
@@ -162,6 +164,13 @@ void AppDetailView::refreshState()
     auto latest = StoreManager::instance().getPackage(package.name);
     if (!latest.name.empty())
         package = latest;
+
+    // Changelog section only exists when the package ships one; both the
+    // heading and the body are plain (non-selectable) text.
+    this->changelogLabel->setText(package.changelog);
+    bool hasLog = !package.changelog.empty();
+    this->changelogTitleLabel->setVisibility(hasLog ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
+    this->changelogLabel->setVisibility(hasLog ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
 
     if (busy)
     {

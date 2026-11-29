@@ -109,6 +109,11 @@ class StoreManager
     std::vector<std::string> getUnusedDependencies(const std::string& removedName);
 
     std::string getConfigPath() const { return configPath; }
+    // Delete downloaded repo/icon cache data (conditional-GET bodies +
+    // sidecars, legacy leftovers). Never touches in-flight install files in
+    // tmp/, the package registry, or extracted icons, so it is safe to run at
+    // any time. Also drops the disk-derived in-memory icon caches.
+    void clearCache();
     void shutdown();
     void teardown();
     bool isShuttingDown() const { return shuttingDown.load(); }

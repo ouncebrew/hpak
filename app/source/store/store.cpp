@@ -465,6 +465,33 @@ void StoreManager::finishRefresh(bool ok, const std::string& err)
     }
 }
 
+void StoreManager::clearCache()
+{
+    // Scoped strictly to the HTTP cache dir (flat files only: zip/json bodies
+    // plus .meta sidecars), plus the legacy prefill zip name. In-flight
+    // install files live directly in tmp/ and are left alone, as are the
+    // package registry and extracted icons.
+    std::string dir = configPath + "tmp/httpcache/";
+    DIR* d = opendir(dir.c_str());
+    if (d)
+    {
+        struct dirent* ent;
+        while ((ent = readdir(d)) != nullptr)
+        {
+            std::string n = ent->d_name;
+            if (n == "." || n == "..")
+                continue;
+            std::remove((dir + n).c_str());
+        }
+        closedir(d);
+    }
+    std::remove((configPath + "tmp/icons.zip").c_str());
+    std::remove((configPath + "tmp/icons.zip.meta").c_str());
+    // Drop disk-derived in-memory caches; binds re-resolve from disk.
+    util::clearIconPathCache();
+    util::clearDecodedIcons();
+}
+
 void StoreManager::shutdown()
 {
     shuttingDown.store(true);

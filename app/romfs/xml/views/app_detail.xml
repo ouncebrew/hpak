@@ -76,7 +76,7 @@
 
             <brls:Label
                 text="Description"
-                fontSize="22"
+                fontSize="26"
                 marginBottom="8" />
 
             <brls:Label
@@ -86,8 +86,20 @@
                 marginBottom="18" />
 
             <brls:Label
+                id="detail_changelog_title"
+                text="Changelog"
+                fontSize="26"
+                marginBottom="8" />
+
+            <brls:Label
+                id="detail_changelog"
+                fontSize="20"
+                singleLine="false"
+                marginBottom="18" />
+
+            <brls:Label
                 text="Details"
-                fontSize="22"
+                fontSize="26"
                 marginBottom="8" />
 
             <brls:Label

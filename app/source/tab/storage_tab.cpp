@@ -5,6 +5,7 @@
 #include <sys/statvfs.h>
 #include <fmt/format.h>
 
+#include "store/store.hpp"
 #include "view/storage_cell.hpp"
 
 static uint64_t dirSize(const std::string& path)
@@ -66,6 +67,14 @@ brls::RecyclerCell* StorageDataSource::cellForRow(brls::RecyclerFrame* recycler,
     return cell;
 }
 
+void StorageDataSource::didSelectRowAt(brls::RecyclerFrame* recycler, brls::IndexPath indexPath)
+{
+    if (indexPath.row < 0 || indexPath.row >= (int)items.size())
+        return;
+    if (onSelect)
+        onSelect(items[indexPath.row]);
+}
+
 float StorageDataSource::heightForRow(brls::RecyclerFrame* recycler, brls::IndexPath index)
 {
     return 110.0f;
@@ -81,6 +90,11 @@ StorageTab::StorageTab()
     dataSource = new StorageDataSource();
     recycler->setDataSource(dataSource, true);
     dataSource = (StorageDataSource*)recycler->getDataSource();
+    dataSource->setOnSelect([this](const StorageEntry& entry) {
+        // Only the cache row has an action; the rest are informational.
+        if (entry.path == StoreManager::instance().getConfigPath() + "tmp/httpcache")
+            this->confirmClearCache(entry);
+    });
 
     this->registerAction("Reload", brls::ControllerButton::BUTTON_X, [this](brls::View* view) {
         computeUsage();
@@ -106,10 +120,12 @@ void StorageTab::computeUsage()
 
     std::weak_ptr<bool> aliveWeak = alive;
     brls::async([this, aliveWeak]() {
+        std::string cachePath = StoreManager::instance().getConfigPath() + "tmp/httpcache";
         std::vector<StorageEntry> entries = {
             {"System", "sdmc:/Nintendo", 0},
             {"Apps", "sdmc:/switch", 0},
             {"Libraries", "sdmc:/kaihen/lib", 0},
+            {"Cached repo data", cachePath, 0},
         };
         for (auto& e : entries)
             e.bytes = dirSize(e.path);
@@ -142,6 +158,23 @@ void StorageTab::computeUsage()
             }
         });
     });
+}
+
+void StorageTab::confirmClearCache(const StorageEntry& entry)
+{
+    std::string prompt = "Clear cached repo data?\n\n" + formatBytesShort(entry.bytes) +
+        " of downloaded icons and repo files will be removed. Installed packages are kept, and the cache rebuilds automatically on the next refresh.";
+    auto* dialog = new brls::Dialog(prompt);
+    std::weak_ptr<bool> aliveWeak = alive;
+    dialog->addButton("Cancel", [] {});
+    dialog->addButton("Clear", [this, aliveWeak]() {
+        auto token = aliveWeak.lock();
+        if (!token || !*token)
+            return;
+        StoreManager::instance().clearCache();
+        computeUsage();
+    });
+    dialog->open();
 }
 
 brls::View* StorageTab::create()

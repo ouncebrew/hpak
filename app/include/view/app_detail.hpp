@@ -23,6 +23,8 @@ class AppDetailView : public brls::Box
     BRLS_BIND(brls::Label, descLabel, "detail_desc");
     BRLS_BIND(brls::Label, metaLabel, "detail_meta");
     BRLS_BIND(brls::Button, actionButton, "detail_action");
+    BRLS_BIND(brls::Label, changelogTitleLabel, "detail_changelog_title");
+    BRLS_BIND(brls::Label, changelogLabel, "detail_changelog");
 
     PackageSnapshot package;
     bool busy = false;
