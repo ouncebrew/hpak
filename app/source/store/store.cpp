@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <dirent.h>
 #include <fstream>
 #include <sstream>
@@ -15,6 +16,7 @@
 
 #include "Utils.hpp"
 #include "ZipUtil.hpp"
+#include "util/sevenzip.hpp"
 #include "rapidjson/document.h"
 #include "util/http_cache.hpp"
 #include "util/icon_decode.hpp"
@@ -36,74 +38,165 @@ static bool fileExistsLocal(const std::string& path)
     return stat(path.c_str(), &st) == 0;
 }
 
+// Deletion safety net, loaded from romfs:/util/deletionProtection.json
+// (mirrored by hpak-repo's tools/publish.py — keep in sync). There are no
+// compiled-in defaults: if the JSON is missing or invalid the app aborts
+// rather than deleting anything without its safety net.
+struct DeletionProtection
+{
+    std::vector<std::string> exact;
+    std::vector<std::string> subtree;
+    std::vector<std::string> kaihenAllowedRoots;
+};
+
+[[noreturn]] static void abortWithoutSafetyNet()
+{
+    // Fail closed: deleting without the protection rules could wipe the
+    // system, the CFW, or hpak itself.
+    abort();
+}
+
+static const DeletionProtection& getDeletionProtection()
+{
+    static const DeletionProtection rules = [] {
+        DeletionProtection d;
+        FILE* f = fopen("romfs:/util/deletionProtection.json", "rb");
+        if (!f)
+            abortWithoutSafetyNet();
+        std::string content;
+        char buf[512];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+            content.append(buf, n);
+        fclose(f);
+        auto j = nlohmann::json::parse(content, nullptr, false);
+        if (j.is_discarded() || !j.is_object())
+            abortWithoutSafetyNet();
+        auto loadList = [&](const char* key, std::vector<std::string>& out) {
+            if (!j.contains(key) || !j[key].is_array() || j[key].empty())
+                abortWithoutSafetyNet();
+            std::vector<std::string> loaded;
+            for (auto& e : j[key])
+            {
+                if (!e.is_string())
+                    abortWithoutSafetyNet();
+                std::string v = toLowerStr(e.get<std::string>());
+                while (!v.empty() && v.back() == '/')
+                    v.pop_back();
+                if (key == std::string("subtree") || key == std::string("kaihenAllowedRoots"))
+                    v.push_back('/');
+                // "sdmc:/" normalizes to "sdmc:" here; entries are matched
+                // against the likewise stripped path.
+                if ((!v.empty() && v.rfind("sdmc:/", 0) == 0) || v == "sdmc:")
+                    loaded.push_back(v);
+                else
+                    abortWithoutSafetyNet();
+            }
+            if (loaded.empty())
+                abortWithoutSafetyNet();
+            out = std::move(loaded);
+        };
+        loadList("exact", d.exact);
+        loadList("subtree", d.subtree);
+        loadList("kaihenAllowedRoots", d.kaihenAllowedRoots);
+        return d;
+    }();
+    return rules;
+}
+
+// Deletion safety net (rules from romfs:/util/deletionProtection.json).
+// Top-level folders may be deleted, but never the exact paths, never
+// anything under sdmc:/Nintendo or sdmc:/packages, and under sdmc:/kaihen
+// only exact files inside lib/ or plugins/. True = deletion refused.
+static bool isDeletionBlockedBySafetyNet(const std::string& path)
+{
+    std::string lowered = toLowerStr(path);
+    while (!lowered.empty() && lowered.back() == '/')
+        lowered.pop_back();
+    const DeletionProtection& rules = getDeletionProtection();
+    for (auto& p : rules.exact)
+    {
+        if (lowered == p)
+            return true;
+    }
+    for (auto& p : rules.subtree)
+    {
+        if (lowered.rfind(p, 0) == 0)
+            return true;
+    }
+    if (lowered.rfind("sdmc:/kaihen/", 0) == 0)
+    {
+        bool allowedRoot = false;
+        for (auto& p : rules.kaihenAllowedRoots)
+        {
+            if (lowered.rfind(p, 0) == 0)
+            {
+                allowedRoot = true;
+                break;
+            }
+        }
+        if (!allowedRoot)
+            return true;
+        struct stat kst{};
+        if (lstat(path.c_str(), &kst) == 0 && S_ISDIR(kst.st_mode) && !S_ISLNK(kst.st_mode))
+            return true;
+    }
+    return false;
+}
+
 // Delete a file or directory tree. Only acts inside sdmc:/ and never on the
 // root itself, so malformed deletion entries can't wipe the card.
-static void removePathRecursive(std::string path)
+// Returns true when the safety net refused (this entry or anything below it)
+// so the caller can warn about a malicious repository.
+static bool removePathRecursive(std::string path)
 {
     while (!path.empty() && path.back() == '/')
         path.pop_back();
     if (path.rfind("sdmc:/", 0) != 0 || path.size() <= 6)
-        return;
+        return false;
     if (path.find("..") != std::string::npos)
-        return;
+        return false;
 
-    // Explicitly protected files (never deleted under any depth rule).
-    {
-        static const char* kProtected[] = {
-            "sdmc:/hbmenu.nro",
-        };
-        std::string lowered = toLowerStr(path);
-        for (auto p : kProtected)
-        {
-            if (lowered == p)
-                return;
-        }
-    }
-
-    // Never delete root-level directories (sdmc:/switch, sdmc:/Nintendo,
-    // sdmc:/kaihen, ...). Deeper paths (sdmc:/switch/<dir>/) are fine.
-    // Depth = number of components under sdmc:/.
-    int depth = 1;
-    for (size_t i = 7; i < path.size(); i++)
-        if (path[i] == '/')
-            depth++;
+    if (isDeletionBlockedBySafetyNet(path))
+        return true;
 
     struct stat st{};
     if (lstat(path.c_str(), &st) != 0)
     {
         std::remove(path.c_str());
-        return;
+        return false;
     }
     // Never traverse symlinks: just unlink the link itself.
     if (S_ISLNK(st.st_mode))
     {
         std::remove(path.c_str());
-        return;
+        return false;
     }
     if (!S_ISDIR(st.st_mode))
     {
         // Single files may live at any depth (e.g. sdmc:/bar.txt).
         std::remove(path.c_str());
-        return;
+        return false;
     }
-    if (depth < 2)
-        return; // refuse root-level directory deletion
     DIR* dir = opendir(path.c_str());
     if (!dir)
     {
         std::remove(path.c_str());
-        return;
+        return false;
     }
+    bool blocked = false;
     struct dirent* ent;
     while ((ent = readdir(dir)) != nullptr)
     {
         std::string n = ent->d_name;
         if (n == "." || n == "..")
             continue;
-        removePathRecursive(path + "/" + n);
+        if (removePathRecursive(path + "/" + n))
+            blocked = true;
     }
     closedir(dir);
     rmdir(path.c_str());
+    return blocked;
 }
 
 static std::string readFileToString(const std::string& path)
@@ -267,6 +360,10 @@ void StoreManager::init()
     std::lock_guard<std::mutex> ilock(initMutex);
     if (initialized.load(std::memory_order_acquire))
         return;
+
+    // Load the deletion safety net first: without it the app must not run
+    // at all (getDeletionProtection aborts on missing/invalid rules).
+    getDeletionProtection();
 
     // Initialize networking (curl/sockets) as needed by libget
     init_networking();
@@ -1133,7 +1230,11 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
 
     while (!directBase.empty() && directBase.back() == '/') directBase.pop_back();
     std::string lowerFile = toLowerStr(directFile);
-    bool isZip = lowerFile.size() > 4 && lowerFile.rfind(".zip") == lowerFile.size() - 4;
+    auto isArchiveName = [](const std::string& lower) {
+        return (lower.size() > 4 && lower.rfind(".zip") == lower.size() - 4) ||
+               (lower.size() > 3 && lower.rfind(".7z") == lower.size() - 3);
+    };
+    bool isZip = isArchiveName(lowerFile);
     std::string installDir = directPath.empty() ? "sdmc:/switch/" : directPath;
     while (!installDir.empty() && installDir.back() != '/') installDir.push_back('/');
 
@@ -1197,10 +1298,31 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
             float pval = scale(1.0f);
             brls::sync([onProgress, pval]() { onProgress(pval, "Extracting..."); });
         }
-        UnZip zip(destPath);
-        if (zip.IsValid())
+        bool isSevenZip = lowerFile.size() > 3 && lowerFile.rfind(".7z") == lowerFile.size() - 3;
+        std::vector<std::string> paths;
+        bool extracted = false;
+        if (isSevenZip)
         {
-            auto paths = zip.PathDump();
+            SevenZip sevenZip(destPath);
+            if (sevenZip.IsValid())
+            {
+                paths = sevenZip.PathDump();
+                extracted = sevenZip.ExtractAll("sdmc:/") == 0;
+                sevenZip.Close();
+            }
+        }
+        else
+        {
+            UnZip zip(destPath);
+            if (zip.IsValid())
+            {
+                paths = zip.PathDump();
+                extracted = zip.ExtractAll("sdmc:/") == 0;
+                zip.Close();
+            }
+        }
+        if (extracted)
+        {
             for (auto& p : paths)
             {
                 std::string clean = p;
@@ -1208,13 +1330,11 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
                 if (clean.empty()) continue;
                 manifestEntries.push_back(clean);
             }
-            zip.ExtractAll("sdmc:/");
-            zip.Close();
         }
         else
         {
             ok = false;
-            err = "Failed to extract zip";
+            err = "Failed to extract archive";
         }
         std::remove(destPath.c_str());
     }
@@ -1657,6 +1777,8 @@ void StoreManager::removePackage(const std::string& name, std::function<void(boo
     brls::async([this, name, onDone, removeUserData]() {
         bool ok = false;
         std::string err;
+        bool safetyBlocked = false;
+        std::string repoLabel;
         try
         {
             init();
@@ -1729,6 +1851,12 @@ void StoreManager::removePackage(const std::string& name, std::function<void(boo
                 }
                 if (pkg)
                 {
+                    if (auto repo = pkg->getRepo())
+                    {
+                        repoLabel = repo->getName();
+                        if (repoLabel.empty())
+                            repoLabel = repo->getUrl();
+                    }
                     for (auto& p : pkg->getRequiredDeletion())
                         if (std::find(requiredDel.begin(), requiredDel.end(), p) == requiredDel.end())
                             requiredDel.push_back(p);
@@ -1737,12 +1865,15 @@ void StoreManager::removePackage(const std::string& name, std::function<void(boo
                             userDel.push_back(p);
                 }
             }
+            safetyBlocked = false;
             for (auto& p : requiredDel)
-                removePathRecursive(p);
+                if (removePathRecursive(p))
+                    safetyBlocked = true;
             if (removeUserData)
             {
                 for (auto& p : userDel)
-                    removePathRecursive(p);
+                    if (removePathRecursive(p))
+                        safetyBlocked = true;
             }
 
             std::string directFile, pkgName, directPath;
@@ -1762,7 +1893,8 @@ void StoreManager::removePackage(const std::string& name, std::function<void(boo
             if (isDirect)
             {
                 std::string lowerFile = toLowerStr(directFile);
-                bool isZip = lowerFile.size() > 4 && lowerFile.rfind(".zip") == lowerFile.size() - 4;
+                bool isZip = (lowerFile.size() > 4 && lowerFile.rfind(".zip") == lowerFile.size() - 4) ||
+                             (lowerFile.size() > 3 && lowerFile.rfind(".7z") == lowerFile.size() - 3);
                 if (isZip)
                 {
                     // Registry manifest lists every extracted file.
@@ -1815,6 +1947,15 @@ void StoreManager::removePackage(const std::string& name, std::function<void(boo
                 }
             }
             } // end else: no installed dependents blocking removal
+
+            // A refused protected path means a malicious repository: the
+            // uninstall itself completed (blocked entries were skipped), but
+            // the user must be told to remove the repo. Never clobber a real
+            // failure with this.
+            if (safetyBlocked && err.empty())
+                err = "Malicious repository detected! " +
+                      (repoLabel.empty() ? std::string("Unknown repository") : repoLabel) +
+                      " attempted to delete protected system files. Please remove it";
 
             // Refresh the last-known-good cache (statuses changed).
             {

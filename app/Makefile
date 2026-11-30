@@ -52,7 +52,8 @@ SOURCES		:=	source source/activity source/store source/tab source/util source/vi
 			$(LIBGET)/src \
 			$(LIBGET)/src/repos \
 			$(LIBGET)/src/libs/minizip \
-			$(LIBGET)/src/libs/tinyxml
+			$(LIBGET)/src/libs/tinyxml \
+			source/util/lzma
 
 DATA		:=	data
 INCLUDES	:=	include \

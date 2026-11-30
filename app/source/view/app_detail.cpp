@@ -248,7 +248,10 @@ void AppDetailView::onAction(bool skipDepCheck)
             progressDialog->open();
             brls::Application::giveFocus(content);
 
-            StoreManager::instance().removePackage(name, [this, alive, name, progressDialog, showResult](bool success, const std::string& error) {
+            // Carries a malicious-repository warning from any remove in this
+            // flow (main package or unused dependency) to the final dialog.
+            auto warn = std::make_shared<std::string>();
+            StoreManager::instance().removePackage(name, [this, alive, name, progressDialog, showResult, warn](bool success, const std::string& error) {
                 if (!*alive)
                 {
                     progressDialog->close();
@@ -261,11 +264,15 @@ void AppDetailView::onAction(bool skipDepCheck)
                     });
                     return;
                 }
+                // A non-empty error with success means the safety net refused
+                // a protected deletion (malicious repository warning).
+                if (!error.empty())
+                    *warn = error;
                 auto orphans = StoreManager::instance().getUnusedDependencies(name);
                 if (orphans.empty())
                 {
-                    progressDialog->close([showResult]() {
-                        showResult(true, "Package removed.");
+                    progressDialog->close([showResult, warn]() {
+                        showResult(true, warn->empty() ? "Package removed." : *warn);
                     });
                     return;
                 }
@@ -275,12 +282,12 @@ void AppDetailView::onAction(bool skipDepCheck)
                     if (i > 0) names += ", ";
                     names += orphans[i];
                 }
-                progressDialog->close([this, alive, orphans, names, showResult]() {
+                progressDialog->close([this, alive, orphans, names, showResult, warn]() {
                     auto* prompt = new brls::Dialog("Would you like to remove unused dependencies?\n" + names);
-                    prompt->addButton("No", [showResult]() {
-                        showResult(true, "Package removed.");
+                    prompt->addButton("No", [showResult, warn]() {
+                        showResult(true, warn->empty() ? "Package removed." : *warn);
                     });
-                    prompt->addButton("Yes", [this, alive, orphans, showResult]() {
+                    prompt->addButton("Yes", [this, alive, orphans, showResult, warn]() {
                         auto* content = new brls::Box();
                         content->setAxis(brls::Axis::COLUMN);
                         content->setPadding(24, 24, 24, 24);
@@ -306,17 +313,17 @@ void AppDetailView::onAction(bool skipDepCheck)
 
                         auto rest = std::make_shared<std::vector<std::string>>(orphans);
                         auto step = std::make_shared<std::function<void()>>();
-                        *step = [this, alive, rest, workingDialog, showResult, step]() {
+                        *step = [this, alive, rest, workingDialog, showResult, step, warn]() {
                             if (rest->empty())
                             {
-                                workingDialog->close([showResult]() {
-                                    showResult(true, "Package and unused dependencies removed.");
+                                workingDialog->close([showResult, warn]() {
+                                    showResult(true, warn->empty() ? "Package and unused dependencies removed." : *warn);
                                 });
                                 return;
                             }
                             std::string dep = rest->front();
                             rest->erase(rest->begin());
-                            StoreManager::instance().removePackage(dep, [this, alive, rest, workingDialog, showResult, step, dep](bool ok, const std::string& err) {
+                            StoreManager::instance().removePackage(dep, [this, alive, rest, workingDialog, showResult, step, dep, warn](bool ok, const std::string& err) {
                                 if (!*alive)
                                 {
                                     workingDialog->close();
@@ -329,6 +336,8 @@ void AppDetailView::onAction(bool skipDepCheck)
                                     });
                                     return;
                                 }
+                                if (!err.empty() && warn->empty())
+                                    *warn = err;
                                 (*step)();
                             }, nullptr, true);
                         };

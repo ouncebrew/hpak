@@ -1,0 +1,22 @@
+{
+    "comment": "Deletion safety net. Top-level folders may be deleted, but never the exact paths below, never anything at all under the subtree roots, and under sdmc:/kaihen/ only exact files inside lib/ or plugins/.",
+    "exact": [
+        "sdmc:/",
+        "sdmc:/switch",
+        "sdmc:/config",
+        "sdmc:/hbmenu.nro",
+        "sdmc:/kaihen",
+        "sdmc:/nintendo",
+        "sdmc:/packages",
+        "sdmc:/switch/hpak",
+        "sdmc:/switch/hpak.nro"
+    ],
+    "subtree": [
+        "sdmc:/nintendo/",
+        "sdmc:/packages/"
+    ],
+    "kaihenAllowedRoots": [
+        "sdmc:/kaihen/lib/",
+        "sdmc:/kaihen/plugins/"
+    ]
+}
