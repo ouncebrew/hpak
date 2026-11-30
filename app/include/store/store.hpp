@@ -28,6 +28,8 @@ struct PackageSnapshot
     std::vector<PackageDependency> dependencies;
     std::vector<std::string> requiredDeletion;
     std::vector<std::string> userDeletion;
+    bool undeletable = false; // repository forbids removing this package
+    bool alwaysInstalled = false; // repository wants this treated as installed
     std::string repo_name;
     std::string repo_url;
     std::string icon_url;
@@ -134,6 +136,10 @@ class StoreManager
     bool installDirectOne(const std::string& name, float p0, float p1, ProgressCallback onProgress, std::string& err);
     // Install a single regular (zip) package via libget; progress scaled into [p0, p1].
     bool installRegularOne(const std::string& name, float p0, float p1, ProgressCallback onProgress, std::string& err);
+    // Write registry metadata for always-installed packages (e.g. hpak
+    // itself) that have none yet, so they show as installed from first
+    // startup. Idempotent: existing metadata is left alone.
+    void seedAlwaysInstalled();
     // Extract icons from a repo's icons.zip into packages/<slug>/<pkg>/,
     // skipping icons already on disk (incremental prefill). Thread-safe
     // across repos (distinct slugs); called from refresh worker threads.

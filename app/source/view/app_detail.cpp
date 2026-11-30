@@ -223,6 +223,15 @@ void AppDetailView::onAction(bool skipDepCheck)
 
     if (doRemove)
     {
+        if (package.undeletable)
+        {
+            busy = false;
+            refreshState();
+            auto* dialog = new brls::Dialog("'" + name + "' is required by its repository and cannot be removed.");
+            dialog->addButton("OK", []() {});
+            dialog->open();
+            return;
+        }
         auto doRemoveWith = [this, alive, name, showResult](bool removeUserData) {
             // Simple working dialog for remove
             auto* content = new brls::Box();

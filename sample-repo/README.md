@@ -112,7 +112,8 @@ Dependencies (regular and direct packages alike):
 - `dependencies`: object mapping package name → version constraint. Constraints are 1–4 numeric segments with optional `x`/`*` wildcards (`"1.2.x"`, `"2"`); missing segments act as a prefix (`"1.0"` accepts `1.0.x`). `"*"` (or empty) accepts anything.
 - Dependencies install automatically before the package (transitively, with cycle detection); already-installed ones are skipped. Missing or version-mismatched dependencies abort the install with an error naming the package.
 - Dependents are shown in the app details (“Requires: …”).
-- Removing a package is blocked while an installed package depends on it (`Cannot remove 'x': required by 'y'`). Afterwards, hpak offers to remove dependencies left unused by anything installed (“Would you like to remove unused dependencies?”).
+- Removing a package is blocked while an installed package depends on it (`Cannot remove 'x': required by 'y'`). Afterwards, hpak offers to remove dependencies left unused by anything installed (“Would you like to remove unused dependencies?”). Undeletable packages are never offered for removal.
+- `undeletable` / `alwaysInstalled` (optional booleans, default `false`, repository-managed and never taken from an upstream `package.json`): the former forbids removal, the latter makes hpak seed the package's registry metadata on startup so it always shows as installed (used for hpak itself).
 
 Deletion lists (both optional arrays of `sdmc:/...` paths, in `repo.json` and/or `package.json`):
 

@@ -51,3 +51,6 @@ Yes. If you want to be safe and still use HPAK, use 90DNS or set up your connect
 
 ### Where may I find repositories with packages?
 There are 2 built in repositories, but you are free to find more. Beware of the risks of repositories and malicious packages, however.
+
+### What is HPAK Licensed under?
+GPLv3-only

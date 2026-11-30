@@ -641,6 +641,8 @@ PackageSnapshot StoreManager::snapshotFrom(const Package& pkg)
     s.dependencies = pkg.getDependencies();
     s.requiredDeletion = pkg.getRequiredDeletion();
     s.userDeletion = pkg.getUserDeletion();
+    s.undeletable = pkg.isUndeletable();
+    s.alwaysInstalled = pkg.isAlwaysInstalled();
     if (auto repo = pkg.getRepo()) { s.repo_name = repo->getName(); s.repo_url = repo->getUrl(); }
     s.url          = pkg.url;
     s.file         = pkg.file;
@@ -785,6 +787,74 @@ void StoreManager::extractRepoIcons(const std::string& zipPath, const std::strin
     zip.Close();
 }
 
+void StoreManager::seedAlwaysInstalled()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!get)
+        return;
+    std::string pkgPath = configPath + "packages/";
+    for (auto& p : get->getPackages())
+    {
+        if (!p || !p->isAlwaysInstalled())
+            continue;
+        std::string manPath = pkgPath + p->getPackageName() + "/manifest.install";
+        std::string infoPath = pkgPath + p->getPackageName() + "/info.json";
+        struct stat st{};
+        bool haveManifest = (stat(manPath.c_str(), &st) == 0);
+        bool haveInfo = (stat(infoPath.c_str(), &st) == 0);
+        if (haveManifest && haveInfo)
+            continue;
+        // Manifest entries: best known payload. Single-file direct packages
+        // record their file; anything else gets an (empty but present)
+        // manifest so status still resolves to installed.
+        std::vector<std::string> entries;
+        if (!p->file.empty())
+        {
+            std::string lowerFile = toLowerStr(p->file);
+            bool isArchive = (lowerFile.size() > 4 && lowerFile.rfind(".zip") == lowerFile.size() - 4) ||
+                             (lowerFile.size() > 3 && lowerFile.rfind(".7z") == lowerFile.size() - 3);
+            if (!isArchive)
+            {
+                std::string installDir = p->path.empty() ? "sdmc:/switch/" : p->path;
+                while (!installDir.empty() && installDir.back() != '/') installDir.push_back('/');
+                if (installDir.rfind("sdmc:/", 0) == 0 && installDir.size() > 6)
+                    entries.push_back(installDir.substr(6) + p->file);
+            }
+        }
+        mkpath(pkgPath + p->getPackageName());
+        if (!haveManifest)
+        {
+            std::ofstream man(manPath, std::ios::binary | std::ios::trunc);
+            if (man)
+            {
+                for (auto& e : entries)
+                    man << "U: " << e << "\n";
+            }
+        }
+        if (!haveInfo)
+        {
+            nlohmann::json j = nlohmann::json::object();
+            j["title"] = p->getTitle();
+            j["author"] = p->getAuthor();
+            j["version"] = sanitizeDirectVersion(p->getVersion());
+            j["description"] = p->getShortDescription();
+            j["details"] = p->getLongDescription();
+            j["license"] = p->getLicense();
+            j["changelog"] = p->getChangelog();
+            j["requiredDeletion"] = nlohmann::json::array();
+            for (auto& d : p->getRequiredDeletion())
+                j["requiredDeletion"].push_back(d);
+            j["userDeletion"] = nlohmann::json::array();
+            for (auto& d : p->getUserDeletion())
+                j["userDeletion"].push_back(d);
+            std::ofstream info(infoPath, std::ios::binary | std::ios::trunc);
+            if (info)
+                info << j.dump(4);
+        }
+        p->updateStatus(pkgPath);
+    }
+}
+
 void StoreManager::refresh(std::function<void(bool success, const std::string& error)> onDone, ProgressCallback onProgress)
 {
     {
@@ -888,6 +958,9 @@ void StoreManager::refresh(std::function<void(bool success, const std::string& e
                 networking_callback = nullptr;
                 libget_status_callback = nullptr;
                 networking_callback_data = nullptr;
+                // Seed always-installed packages (e.g. hpak itself) now that
+                // repos are loaded; statuses below then resolve correctly.
+                seedAlwaysInstalled();
             }
         }
         catch (const std::exception& e)
@@ -1792,6 +1865,10 @@ void StoreManager::removePackage(const std::string& name, std::function<void(boo
                 {
                     err = "Package not found";
                 }
+                else if (findPackageLocked(name)->isUndeletable())
+                {
+                    err = "Cannot remove '" + name + "': it is marked undeletable by its repository.";
+                }
                 else
                 {
                     std::vector<std::string> blockers;
@@ -2060,6 +2137,7 @@ std::vector<std::string> StoreManager::getUnusedDependencies(const std::string& 
 
     // Installed closure members that nothing installed still uses.
     // Reverse into dependents-first order for safe sequential removal.
+    // Undeletable packages are never offered, even when unused.
     for (auto it = order.rbegin(); it != order.rend(); ++it)
     {
         if (*it == removedName)
@@ -2067,7 +2145,7 @@ std::vector<std::string> StoreManager::getUnusedDependencies(const std::string& 
         if (used.find(*it) != used.end())
             continue;
         auto jt = byName.find(*it);
-        if (jt != byName.end() && isInstalledSnap(*jt->second))
+        if (jt != byName.end() && isInstalledSnap(*jt->second) && !jt->second->undeletable)
             orphans.push_back(*it);
     }
     return orphans;
