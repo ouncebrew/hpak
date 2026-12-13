@@ -1,6 +1,6 @@
 # hpak
 
-A Horizon OS package manager
+A Horizon OS package manager for Switch and Switch 2
 
 Features:
  - Full package management with a clean console-first interface
@@ -40,6 +40,39 @@ Dependencies should be self-explanitory
     "dependencies": { "other-tool": "1.2.x" },
     "requiredDeletion": [],
     "userDeletion": []
+}
+```
+
+### How do I restrict a package to one console?
+In `repo.json` add `"platforms": ["switch1"]`, `["switch2"]` or both to the package entry.
+HPAK only lists packages whose `platforms` include the console it is running on.
+Entries without a `platforms` field are treated as Switch 2 only.
+
+### Shipping seperate Switch 1 and Switch 2 builds
+Give the repo entry a `variants` object keyed by console. HPAK then picks entry for the console it is running on.
+Each variant may override `file`, `direct_url`, `path`, `installAs`, `version`, `filesize`, and `extracted`. Its `dependencies` are appended to the entry's shared ones.
+`installAs` saves the downloaded `file` under another name.
+
+Example:
+
+```json
+{
+    "name": "example",
+    "url": "https://github.com/example/example/releases/latest/download",
+    "variants": {
+        "switch1": {
+            "file": "example-nx.nro",
+            "installAs": "example.nro",
+            "path": "sdmc:/switch/example/",
+            "dependencies": { "nvk-dnro": "*" }
+        },
+        "switch2": {
+            "file": "example-oz.nro",
+            "installAs": "example.nro",
+            "path": "sdmc:/switch/example/",
+            "dependencies": { "ouncevk": "*", "cxx-runtime": "*" }
+        }
+    }
 }
 ```
 

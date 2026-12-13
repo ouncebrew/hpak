@@ -51,8 +51,10 @@ int main(int argc, char* argv[])
 
     brls::Application::createWindow("hpak");
     brls::Application::getPlatform()->setThemeVariant(brls::ThemeVariant::DARK);
+#if defined(__SWITCH2__)
     if (HpSettings::instance().mouseMode)
         brls::Application::getPlatform()->getInputManager()->setPadMouseEnabled(true);
+#endif
     brls::Application::setGlobalQuit(false);
 
     brls::Application::getExitEvent()->subscribe([]() {

@@ -124,7 +124,11 @@ void StorageTab::computeUsage()
         std::vector<StorageEntry> entries = {
             {"System", "sdmc:/Nintendo", 0},
             {"Apps", "sdmc:/switch", 0},
+#if defined(__SWITCH2__)
             {"Libraries", "sdmc:/kaihen/lib", 0},
+#else
+            {"Libraries", "sdmc:/lib", 0},
+#endif
             {"Cached repo data", cachePath, 0},
         };
         for (auto& e : entries)

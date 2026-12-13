@@ -1,4 +1,5 @@
 #include "store/store.hpp"
+#include "util/platform.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -377,6 +378,7 @@ void StoreManager::init()
         if (!defaults.empty() && !defaults[0].url.empty())
             firstDefault = defaults[0].url;
     }
+    libget_platform = HPAK_PLATFORM;
     get = std::make_unique<Get>(configPath, firstDefault, false, "get");
 
     if (get)
@@ -641,6 +643,7 @@ PackageSnapshot StoreManager::snapshotFrom(const Package& pkg)
     s.dependencies = pkg.getDependencies();
     s.requiredDeletion = pkg.getRequiredDeletion();
     s.userDeletion = pkg.getUserDeletion();
+    s.supportsThisPlatform = pkg.supportsPlatform(HPAK_PLATFORM);
     s.undeletable = pkg.isUndeletable();
     s.alwaysInstalled = pkg.isAlwaysInstalled();
     if (auto repo = pkg.getRepo()) { s.repo_name = repo->getName(); s.repo_url = repo->getUrl(); }
@@ -818,7 +821,7 @@ void StoreManager::seedAlwaysInstalled()
                 std::string installDir = p->path.empty() ? "sdmc:/switch/" : p->path;
                 while (!installDir.empty() && installDir.back() != '/') installDir.push_back('/');
                 if (installDir.rfind("sdmc:/", 0) == 0 && installDir.size() > 6)
-                    entries.push_back(installDir.substr(6) + p->file);
+                    entries.push_back(installDir.substr(6) + (p->installAs.empty() ? p->file : p->installAs));
             }
         }
         mkpath(pkgPath + p->getPackageName());
@@ -1180,8 +1183,13 @@ std::vector<PackageSnapshot> StoreManager::getAllPackagesLocked()
     out.reserve(pkgs.size());
     for (auto& p : pkgs)
     {
-        if (p)
-            out.push_back(snapshotFrom(*p));
+        if (!p)
+            continue;
+        PackageSnapshot snap = snapshotFrom(*p);
+        // Hide packages built for other consoles unless they are already installed.
+        if (!snap.supportsThisPlatform && !snap.installed())
+            continue;
+        out.push_back(std::move(snap));
     }
     std::sort(out.begin(), out.end(), [](const PackageSnapshot& a, const PackageSnapshot& b) {
         std::string ta = a.title.empty() ? a.name : a.title;
@@ -1282,7 +1290,7 @@ std::vector<std::pair<std::string, std::string>> StoreManager::getDependencyViol
 
 bool StoreManager::installDirectOne(const std::string& name, float p0, float p1, ProgressCallback onProgress, std::string& err)
 {
-    std::string directFile, directBase, pkgName, directPath;
+    std::string directFile, directBase, pkgName, directPath, directInstallAs;
     {
         std::lock_guard<std::mutex> lock(mutex);
         auto pkg = findPackageLocked(name);
@@ -1296,6 +1304,7 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
         directBase = !pkg->directUrl.empty() ? pkg->directUrl : pkg->url;
         pkgName = pkg->getPackageName();
         directPath = pkg->path;
+        directInstallAs = pkg->installAs.empty() ? pkg->file : pkg->installAs;
     }
 
     auto scale = [p0, p1](float p) { return p0 + p * (p1 - p0); };
@@ -1314,7 +1323,7 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
     std::string fileUrl = directBase + "/" + directFile;
     std::string tmpDir = configPath + "tmp";
     mkpath(tmpDir);
-    std::string destPath = isZip ? (tmpDir + "/" + directFile) : (installDir + directFile);
+    std::string destPath = isZip ? (tmpDir + "/" + directFile) : (installDir + directInstallAs);
     if (!isZip) mkpath(installDir);
 
     struct DirectProgress { std::atomic<float> progress{0.0f}; };
@@ -1953,7 +1962,7 @@ void StoreManager::removePackage(const std::string& name, std::function<void(boo
                         safetyBlocked = true;
             }
 
-            std::string directFile, pkgName, directPath;
+            std::string directFile, pkgName, directPath, directInstalledName;
             bool isDirect = false;
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -1964,6 +1973,7 @@ void StoreManager::removePackage(const std::string& name, std::function<void(boo
                     directFile = pkg->file;
                     pkgName = pkg->getPackageName();
                     directPath = pkg->path;
+                    directInstalledName = pkg->installAs.empty() ? pkg->file : pkg->installAs;
                 }
             }
 
@@ -1995,7 +2005,7 @@ void StoreManager::removePackage(const std::string& name, std::function<void(boo
                 {
                     std::string installDir = directPath.empty() ? "sdmc:/switch/" : directPath;
                     while (!installDir.empty() && installDir.back() != '/') installDir.push_back('/');
-                    std::remove((installDir + directFile).c_str());
+                    std::remove((installDir + directInstalledName).c_str());
                 }
                 // Registry entries written at install time.
                 std::string manDir = configPath + "packages/" + pkgName + "/";

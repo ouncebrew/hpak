@@ -42,3 +42,8 @@ app/hpak.txt
 *.lst
 *.map
 /app/build
+/app/Switch1/
+/app/Switch2/
+
+# Switch 1 build stuff
+app/build-switch1/

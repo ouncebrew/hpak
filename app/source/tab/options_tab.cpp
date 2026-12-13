@@ -20,12 +20,16 @@ OptionsTab::OptionsTab()
         syncDefaultReposToggle(value);
     });
 
+#if defined(__SWITCH2__)
     optMouse->init("Joy-Con 2 mouse mode", settings.mouseMode, [](bool value) {
         auto& s = HpSettings::instance();
         s.mouseMode = value;
         s.save();
         brls::Application::getPlatform()->getInputManager()->setPadMouseEnabled(value);
     });
+#else
+    optMouse->setVisibility(brls::Visibility::GONE);
+#endif
 
     optLogging->init("File logging", settings.fileLogging, [](bool value) {
         auto& s = HpSettings::instance();

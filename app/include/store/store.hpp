@@ -28,6 +28,7 @@ struct PackageSnapshot
     std::vector<PackageDependency> dependencies;
     std::vector<std::string> requiredDeletion;
     std::vector<std::string> userDeletion;
+    bool supportsThisPlatform = true; // repo.json "platforms" includes this build's platform
     bool undeletable = false; // repository forbids removing this package
     bool alwaysInstalled = false; // repository wants this treated as installed
     std::string repo_name;

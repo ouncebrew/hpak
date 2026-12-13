@@ -5,3 +5,6 @@
 	path = libs/borealis-switch2
 	url = https://github.com/souldbminerr/borealis-Switch2.git
 	branch = Ounce
+[submodule "libs/borealis"]
+	path = libs/borealis
+	url = https://github.com/xfangfang/borealis.git
