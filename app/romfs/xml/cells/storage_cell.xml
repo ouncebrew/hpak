@@ -1,6 +1,6 @@
 <brls:Box
     width="auto"
-    height="auto"
+    height="110"
     focusable="true"
     paddingLeft="20"
     paddingRight="20"
