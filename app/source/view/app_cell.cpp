@@ -27,7 +27,10 @@ void AppCell::setPackage(const PackageSnapshot& pkg)
 
     std::string displayTitle = pkg.title.empty() ? pkg.name : pkg.title;
     this->title->setText(displayTitle);
-    this->version->setText(pkg.version.empty() ? "" : "v" + pkg.version);
+    std::string cleanVer = pkg.version;
+    while (!cleanVer.empty() && (cleanVer.front() == 'v' || cleanVer.front() == 'V'))
+        cleanVer.erase(cleanVer.begin());
+    this->version->setText(cleanVer.empty() ? "" : "v" + cleanVer);
 
     std::string sub = pkg.author.empty() ? "" : pkg.author;
     if (!pkg.short_desc.empty())
@@ -47,9 +50,11 @@ void AppCell::setPackage(const PackageSnapshot& pkg)
     else
         this->status->setText("");
 
-    // Icon: try local cache, then async download
-    this->icon->clear();
+    // Icon: keep a fixed 56x56 slot so RecyclerCell height and title alignment
+    // never drift during async loads or scrolling.
     this->icon->setVisibility(brls::Visibility::VISIBLE);
+    this->icon->setImageFromRes("icon/topIcon.png");
+    this->icon->setAlpha(0.28f);
 
     std::string repoSlug = StoreManager::repoCacheSlug(pkg.repo_url);
     std::string cacheDir = "sdmc:/packages/.get/packages/" + repoSlug + "/" + pkg.name;
@@ -66,7 +71,10 @@ void AppCell::setPackage(const PackageSnapshot& pkg)
         // uploads pixels to the GPU (no file I/O, no PNG decode here).
         util::DecodedIcon decoded;
         if (util::getDecodedIcon(cached, decoded) && util::uploadDecodedIcon(this->icon, cached, decoded))
+        {
+            this->icon->setAlpha(1.0f);
             return;
+        }
         // Rare miss (icon landed after the refresh pre-decode): decode off
         // the UI thread and pop the icon in when ready.
         std::string name = pkg.name;
@@ -79,17 +87,18 @@ void AppCell::setPackage(const PackageSnapshot& pkg)
                 return;
             util::DecodedIcon di;
             if (ok && util::getDecodedIcon(cached, di) && util::uploadDecodedIcon(this->icon, cached, di))
+            {
+                this->icon->setAlpha(1.0f);
                 return;
+            }
             this->icon->setImageFromFile(cached); // last resort (also warms TextureCache)
+            this->icon->setAlpha(1.0f);
         });
         return;
     }
 
     if (pkg.icon_url.empty())
-    {
-        this->icon->setVisibility(brls::Visibility::GONE);
         return;
-    }
 
     // Async download icon on dedicated icon thread (core 1 on Switch)
     std::string url = pkg.icon_url;
@@ -114,17 +123,18 @@ void AppCell::setPackage(const PackageSnapshot& pkg)
                 // The loader thread decodes right after downloading, so this
                 // is normally a hit: the UI thread only uploads pixels.
                 util::DecodedIcon di;
-                if (!util::getDecodedIcon(resolvedPath, di) ||
-                    !util::uploadDecodedIcon(this->icon, resolvedPath, di))
+                if (util::getDecodedIcon(resolvedPath, di) &&
+                    util::uploadDecodedIcon(this->icon, resolvedPath, di))
                 {
-                    if (fileExists(resolvedPath))
-                        this->icon->setImageFromFile(resolvedPath);
-                    else
-                        this->icon->setVisibility(brls::Visibility::GONE);
+                    this->icon->setAlpha(1.0f);
+                }
+                else if (fileExists(resolvedPath))
+                {
+                    this->icon->setImageFromFile(resolvedPath);
+                    this->icon->setAlpha(1.0f);
                 }
                 return;
             }
-            this->icon->setVisibility(brls::Visibility::GONE);
         }
     });
 }
