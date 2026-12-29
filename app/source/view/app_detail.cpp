@@ -15,6 +15,13 @@ static bool fileExists(const std::string& path)
     return stat(path.c_str(), &st) == 0 && st.st_size > 0;
 }
 
+static std::string stripLeadingV(std::string ver)
+{
+    while (!ver.empty() && (ver.front() == 'v' || ver.front() == 'V'))
+        ver.erase(ver.begin());
+    return ver;
+}
+
 AppDetailView::AppDetailView(const PackageSnapshot& pkg) : package(pkg)
 {
     this->inflateFromXMLRes("xml/views/app_detail.xml");
@@ -26,7 +33,8 @@ AppDetailView::AppDetailView(const PackageSnapshot& pkg) : package(pkg)
 
     this->titleLabel->setText(displayTitle);
     this->authorLabel->setText(package.author.empty() ? "Unknown author" : package.author);
-    this->versionLabel->setText(package.version.empty() ? "Version: unknown" : "Version: " + package.version);
+    std::string cleanVer = stripLeadingV(package.version);
+    this->versionLabel->setText(cleanVer.empty() ? "Version: unknown" : "Version: " + cleanVer);
 
     std::string desc = package.long_desc.empty() ? package.short_desc : package.long_desc;
     if (desc.empty())
@@ -385,7 +393,9 @@ void AppDetailView::onAction(bool skipDepCheck)
                     if (i > 0) names += ", ";
                     names += viol[i].first + " (requires " + viol[i].second + ")";
                 }
-                auto* prompt = new brls::Dialog("Updating to v" + package.version + " will break dependencies required by:\n" + names);
+                std::string cleanVer = stripLeadingV(package.version);
+                std::string verDisplay = cleanVer.empty() ? package.version : ("v" + cleanVer);
+                auto* prompt = new brls::Dialog("Updating to " + verDisplay + " will break dependencies required by:\n" + names);
                 prompt->addButton("Cancel", []() {});
                 prompt->addButton("Update anyway", [this]() { this->onAction(true); });
                 prompt->open();

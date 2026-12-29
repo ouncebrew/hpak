@@ -76,6 +76,7 @@ namespace
 // Guarded by its own mutex; only ever holds tiny strings.
 std::mutex g_iconPathMutex;
 std::unordered_map<std::string, std::string> g_iconPaths;
+std::set<std::string> g_missingRemoteIcons;
 } // namespace
 
 std::string resolveCachedIconPath(const std::string& cacheDir)
@@ -117,6 +118,7 @@ void clearIconPathCache()
 {
     std::lock_guard<std::mutex> lock(g_iconPathMutex);
     g_iconPaths.clear();
+    g_missingRemoteIcons.clear();
 }
 
 struct IconLoader
@@ -255,35 +257,49 @@ struct IconLoader
 
                 if (!ok)
                 {
-                    std::string dir = req.cachePath.substr(0, req.cachePath.find_last_of('/'));
-                    mkpath(dir);
-
-                    // Try URL as-is, then common image extensions
-                    std::vector<std::pair<std::string, std::string>> attempts;
-                    attempts.push_back({req.url, req.cachePath});
-                    auto replaceUrlExt = [&](const char* ext) {
-                        size_t dot = req.url.find_last_of('.');
-                        size_t slash = req.url.find_last_of('/');
-                        if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
-                        {
-                            std::string u = req.url.substr(0, dot) + ext;
-                            std::string c = req.cachePath;
-                            size_t cdot = c.find_last_of('.');
-                            if (cdot != std::string::npos) c = c.substr(0, cdot) + ext;
-                            if (u != req.url) attempts.push_back({u, c});
-                        }
-                    };
-                    replaceUrlExt(".jpg");
-                    replaceUrlExt(".jpeg");
-                    replaceUrlExt(".png");
-
-                    for (const auto& a : attempts)
+                    bool knownMissing = false;
                     {
-                        if (downloadIconToDisk(a.first, a.second))
+                        std::lock_guard<std::mutex> lock(g_iconPathMutex);
+                        knownMissing = g_missingRemoteIcons.count(req.url) > 0;
+                    }
+                    if (!knownMissing)
+                    {
+                        std::string dir = req.cachePath.substr(0, req.cachePath.find_last_of('/'));
+                        mkpath(dir);
+
+                        // Try URL as-is, then common image extensions
+                        std::vector<std::pair<std::string, std::string>> attempts;
+                        attempts.push_back({req.url, req.cachePath});
+                        auto replaceUrlExt = [&](const char* ext) {
+                            size_t dot = req.url.find_last_of('.');
+                            size_t slash = req.url.find_last_of('/');
+                            if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+                            {
+                                std::string u = req.url.substr(0, dot) + ext;
+                                std::string c = req.cachePath;
+                                size_t cdot = c.find_last_of('.');
+                                if (cdot != std::string::npos) c = c.substr(0, cdot) + ext;
+                                if (u != req.url) attempts.push_back({u, c});
+                            }
+                        };
+                        replaceUrlExt(".jpg");
+                        replaceUrlExt(".jpeg");
+                        replaceUrlExt(".png");
+
+                        for (const auto& a : attempts)
                         {
-                            ok = true;
-                            resolvedPath = a.second;
-                            break;
+                            if (downloadIconToDisk(a.first, a.second))
+                            {
+                                ok = true;
+                                resolvedPath = a.second;
+                                break;
+                            }
+                        }
+
+                        if (!ok && !req.url.empty())
+                        {
+                            std::lock_guard<std::mutex> lock(g_iconPathMutex);
+                            g_missingRemoteIcons.insert(req.url);
                         }
                     }
                 }
@@ -320,8 +336,27 @@ struct IconLoader
         std::lock_guard<std::mutex> lock(mtx);
         if (!req.cachePath.empty() && queuedPaths.count(req.cachePath))
             return;
-        if (queue.size() > 64)
-            return; // prevent unbounded queue on very large lists
+        // Purge recycled/offscreen requests first, then evict oldest if still full,
+        // so visible rows are never dropped during fast scrolling.
+        for (auto it = queue.begin(); it != queue.end();)
+        {
+            if (it->isAlive && !it->isAlive())
+            {
+                if (!it->cachePath.empty())
+                    queuedPaths.erase(it->cachePath);
+                it = queue.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        while (queue.size() >= 96)
+        {
+            if (!queue.front().cachePath.empty())
+                queuedPaths.erase(queue.front().cachePath);
+            queue.pop_front();
+        }
         if (!req.cachePath.empty())
             queuedPaths.insert(req.cachePath);
         queue.push_back(std::move(req));
