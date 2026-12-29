@@ -6,10 +6,12 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dirent.h>
 #include <fstream>
 #include <sstream>
 #include <sys/stat.h>
+#include <vector>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -1280,6 +1282,78 @@ std::vector<std::pair<std::string, std::string>> StoreManager::getDependencyViol
     return out;
 }
 
+// NRO files carry the "NRO0" magic at offset 0x10 of their header. Used to
+// reject HTTP error bodies (or truncated transfers) before they replace a
+// working binary.
+static bool looksLikeNro(const std::string& path)
+{
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f)
+        return false;
+    unsigned char hdr[0x14] = {};
+    size_t n = fread(hdr, 1, sizeof(hdr), f);
+    fclose(f);
+    return n == sizeof(hdr) && std::memcmp(hdr + 0x10, "NRO0", 4) == 0;
+}
+
+// Streams src to dst, truncating dst. Used instead of rename, which the device
+// refuses for the running hpak.nro; the file is rewritten in place instead.
+static bool copyFileContents(const std::string& src, const std::string& dst)
+{
+    FILE* in = fopen(src.c_str(), "rb");
+    if (!in)
+        return false;
+    FILE* out = fopen(dst.c_str(), "wb");
+    if (!out)
+    {
+        fclose(in);
+        return false;
+    }
+    std::vector<char> buf(64 * 1024);
+    bool ok = true;
+    size_t n;
+    while ((n = fread(buf.data(), 1, buf.size(), in)) > 0)
+    {
+        if (fwrite(buf.data(), 1, n, out) != n)
+        {
+            ok = false;
+            break;
+        }
+    }
+    if (ferror(in))
+        ok = false;
+    fclose(in);
+    if (fclose(out) != 0)
+        ok = false;
+    return ok;
+}
+
+// Overwrites finalPath with the validated staged file. The existing file is
+// first copied to finalPath.old; if writing the new file fails, the copy is
+// written back so a failed update never leaves the app truncated.
+static bool swapInFile(const std::string& staged, const std::string& finalPath, std::string& err)
+{
+    const std::string backup = finalPath + ".old";
+    const bool hadOld = fileExistsLocal(finalPath);
+    if (hadOld && !copyFileContents(finalPath, backup))
+    {
+        std::remove(backup.c_str());
+        err = "Could not back up the installed file";
+        return false;
+    }
+    if (!copyFileContents(staged, finalPath))
+    {
+        bool restored = !hadOld || copyFileContents(backup, finalPath);
+        if (restored)
+            std::remove(backup.c_str());
+        err = restored ? "Could not write the new file" : "Could not write the new file; old file kept at .old";
+        return false;
+    }
+    if (hadOld)
+        std::remove(backup.c_str());
+    return true;
+}
+
 bool StoreManager::installDirectOne(const std::string& name, float p0, float p1, ProgressCallback onProgress, std::string& err)
 {
     std::string directFile, directBase, pkgName, directPath;
@@ -1314,7 +1388,17 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
     std::string fileUrl = directBase + "/" + directFile;
     std::string tmpDir = configPath + "tmp";
     mkpath(tmpDir);
-    std::string destPath = isZip ? (tmpDir + "/" + directFile) : (installDir + directFile);
+    // hpak updating itself: the install file is always sdmc:/switch/hpak/
+    // hpak_main.nro, whatever the repo calls the download. hpakldr runs a copy
+    // from switch/hpak/run/, so this file is not in use while hpak runs.
+    const bool selfUpdate = (pkgName == "hpak") && !isZip;
+    if (selfUpdate)
+        installDir = "sdmc:/switch/hpak/";
+
+    // Non-archive payloads are staged in tmp/ and only swapped over the
+    // installed file after a validated download (see below).
+    const std::string finalPath = installDir + (selfUpdate ? std::string("hpak_main.nro") : directFile);
+    std::string destPath = isZip ? (tmpDir + "/" + directFile) : (tmpDir + "/" + directFile + ".part");
     if (!isZip) mkpath(installDir);
 
     struct DirectProgress { std::atomic<float> progress{0.0f}; };
@@ -1352,6 +1436,7 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
         });
     }
 
+    brls::Logger::info("hpak/install: downloading '{}' to '{}'", fileUrl, destPath);
     ok = downloadFileToDisk(fileUrl, destPath);
 
     dlDone.store(true);
@@ -1359,10 +1444,44 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
     networking_callback = nullptr;
     networking_callback_data = nullptr;
 
+    if (!ok)
+    {
+        std::remove(destPath.c_str());
+        if (err.empty()) err = "Download failed";
+        brls::Logger::error("hpak/install: download of '{}' failed", fileUrl);
+    }
+    else if (!isZip)
+    {
+        // Validate before touching the installed file: an HTTP error page or
+        // a truncated body must never replace a working binary.
+        bool valid = true;
+        if (selfUpdate || (lowerFile.size() > 4 && lowerFile.rfind(".nro") == lowerFile.size() - 4))
+        {
+            valid = looksLikeNro(destPath);
+        }
+        else
+        {
+            struct stat vst{};
+            valid = stat(destPath.c_str(), &vst) == 0 && vst.st_size > 0;
+        }
+        if (!valid)
+        {
+            ok = false;
+            err = "Downloaded file is invalid";
+            brls::Logger::error("hpak/install: '{}' failed validation", fileUrl);
+        }
+        else
+        {
+            ok = swapInFile(destPath, finalPath, err);
+            brls::Logger::info("hpak/install: swap into '{}' returned {}", finalPath, ok);
+        }
+        std::remove(destPath.c_str());
+    }
+
     // Entries for the registry manifest (sdmc:/-relative paths).
     std::vector<std::string> manifestEntries;
-    if (!isZip && destPath.rfind("sdmc:/", 0) == 0 && destPath.size() > 6)
-        manifestEntries.push_back(destPath.substr(6));
+    if (ok && !isZip && finalPath.rfind("sdmc:/", 0) == 0 && finalPath.size() > 6)
+        manifestEntries.push_back(finalPath.substr(6));
 
     if (ok && isZip)
     {
