@@ -72,6 +72,7 @@ class StoreManager
 {
   public:
     static StoreManager& instance();
+    void setLauncherPath(const std::string& path) { launcherPath = path; }
 
     using ProgressCallback = std::function<void(float progress, const std::string& phase)>;
 
@@ -171,4 +172,6 @@ class StoreManager
     // Last-known-good snapshots so UI threads never block on a refresh.
     std::vector<PackageSnapshot> cachedPackages;
     std::vector<RepoSnapshot> cachedRepos;
+    // hpakldr NRO that launched hpak (from argv); empty when started directly.
+    std::string launcherPath;
 };

@@ -22,7 +22,7 @@ ROMFS		:=	romfs
 
 APP_TITLE	:=	hpak
 APP_AUTHOR	:=	ouncebrew
-APP_VERSION	:=	1.0.0
+APP_VERSION	:=	1.0.2
 ICON		:=	icon.jpg
 
 #---------------------------------------------------------------------------------

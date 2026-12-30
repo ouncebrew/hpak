@@ -1354,6 +1354,26 @@ static bool swapInFile(const std::string& staged, const std::string& finalPath, 
     return true;
 }
 
+static const char* kLauncherUrl = "https://github.com/ouncebrew/hpak/releases/latest/download/hpak.nro";
+
+// Replaces hpakldr with the build from the latest GitHub release, so the
+// launcher moves with hpak. Only the file that launched hpak (launcher) is
+// touched. The download is validated and swapped in with a backup, as with other
+// installs. Failures are logged and do not fail the hpak update.
+static void updateLauncher(const std::string& launcher, const std::string& tmpDir)
+{
+    if (launcher.rfind("sdmc:/", 0) != 0)
+        return;
+    const std::string dl = tmpDir + "/hpakldr.new";
+    std::remove(dl.c_str());
+    bool ok = downloadFileToDisk(kLauncherUrl, dl) && looksLikeNro(dl);
+    std::string err;
+    if (ok)
+        ok = swapInFile(dl, launcher, err);
+    std::remove(dl.c_str());
+    brls::Logger::info("hpak/install: launcher update to '{}' {}", launcher, ok ? "ok" : "failed");
+}
+
 bool StoreManager::installDirectOne(const std::string& name, float p0, float p1, ProgressCallback onProgress, std::string& err)
 {
     std::string directFile, directBase, pkgName, directPath;
@@ -1388,18 +1408,22 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
     std::string fileUrl = directBase + "/" + directFile;
     std::string tmpDir = configPath + "tmp";
     mkpath(tmpDir);
-    // hpak updating itself: the install file is always sdmc:/switch/hpak/
-    // hpak_main.nro, whatever the repo calls the download. hpakldr runs a copy
-    // from switch/hpak/run/, so this file is not in use while hpak runs.
+    // hpak updating itself. The running build is sdmc:/switch/hpak/run/
+    // hpak_main.nro and is never written while hpak runs. The download is
+    // staged beside it as hpak_main.new, whatever the repo calls the file, and
+    // hpakldr swaps it in before the next launch.
     const bool selfUpdate = (pkgName == "hpak") && !isZip;
-    if (selfUpdate)
-        installDir = "sdmc:/switch/hpak/";
+    const std::string selfCurrent = "sdmc:/switch/hpak/run/hpak_main.nro";
+    const std::string selfStage = "sdmc:/switch/hpak/run/hpak_main.new";
 
-    // Non-archive payloads are staged in tmp/ and only swapped over the
+    // Other non-archive payloads are staged in tmp/ and only swapped over the
     // installed file after a validated download (see below).
-    const std::string finalPath = installDir + (selfUpdate ? std::string("hpak_main.nro") : directFile);
-    std::string destPath = isZip ? (tmpDir + "/" + directFile) : (tmpDir + "/" + directFile + ".part");
-    if (!isZip) mkpath(installDir);
+    const std::string finalPath = selfUpdate ? selfCurrent : installDir + directFile;
+    std::string destPath = selfUpdate ? selfStage : (isZip ? (tmpDir + "/" + directFile) : (tmpDir + "/" + directFile + ".part"));
+    if (selfUpdate)
+        mkpath("sdmc:/switch/hpak/run");
+    else if (!isZip)
+        mkpath(installDir);
 
     struct DirectProgress { std::atomic<float> progress{0.0f}; };
     auto dstate = std::make_shared<DirectProgress>();
@@ -1469,13 +1493,28 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
             ok = false;
             err = "Downloaded file is invalid";
             brls::Logger::error("hpak/install: '{}' failed validation", fileUrl);
+            std::remove(destPath.c_str());
+        }
+        else if (selfUpdate)
+        {
+            // Left in place as the staged update; hpakldr applies it on the
+            // next launch. The running build is not touched.
+            ok = true;
+            brls::Logger::info("hpak/install: staged hpak update at '{}'", destPath);
+            updateLauncher(launcherPath, tmpDir);
+
+            // Old install locations: sdmc:/switch/hpak.nro (listed by hbmenu)
+            // and the switch/hpak/ copies that hpakldr now migrates into run/.
+            std::remove("sdmc:/switch/hpak.nro");
+            std::remove("sdmc:/switch/hpak/hpak_main.nro");
+            std::remove("sdmc:/switch/hpak/hpak_main.bin");
         }
         else
         {
             ok = swapInFile(destPath, finalPath, err);
             brls::Logger::info("hpak/install: swap into '{}' returned {}", finalPath, ok);
+            std::remove(destPath.c_str());
         }
-        std::remove(destPath.c_str());
     }
 
     // Entries for the registry manifest (sdmc:/-relative paths).

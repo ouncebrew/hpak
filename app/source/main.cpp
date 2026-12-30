@@ -39,6 +39,8 @@ int main(int argc, char* argv[])
             brls::Logger::setLogLevel(brls::LogLevel::LOG_DEBUG);
         else if (std::strcmp(argv[i], "-v") == 0)
             brls::Application::enableDebuggingView(true);
+        else if (std::strncmp(argv[i], "sdmc:/", 6) == 0)
+            StoreManager::instance().setLauncherPath(argv[i]); // hpakldr passes its own path
     }
 
     brls::Platform::APP_LOCALE_DEFAULT = brls::LOCALE_AUTO;
