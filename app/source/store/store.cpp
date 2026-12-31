@@ -1505,7 +1505,10 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
 
             // Old install locations: sdmc:/switch/hpak.nro (listed by hbmenu)
             // and the switch/hpak/ copies that hpakldr now migrates into run/.
-            std::remove("sdmc:/switch/hpak.nro");
+            // The launcher may itself be installed as sdmc:/switch/hpak.nro, and
+            // it has just been updated; it must never be removed here.
+            if (launcherPath != "sdmc:/switch/hpak.nro")
+                std::remove("sdmc:/switch/hpak.nro");
             std::remove("sdmc:/switch/hpak/hpak_main.nro");
             std::remove("sdmc:/switch/hpak/hpak_main.bin");
         }

@@ -135,7 +135,9 @@ void applyStaged()
 // hbmenu scans sdmc:/switch/hpak/ for .nro files, so any left there show up as
 // extra "hpak" entries. The current build lives in run/, so every .nro directly
 // in hpak/ is an old install and is removed. Subfolders are left alone.
-void removeOldNros()
+// ownPath is this launcher's own path; it is never removed, even if it sits in
+// hpak/.
+void removeOldNros(const std::string& ownPath)
 {
     DIR* dir = opendir(kDir);
     if (!dir)
@@ -145,7 +147,11 @@ void removeOldNros()
     {
         std::string name = ent->d_name;
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".nro") == 0)
-            stale.push_back(std::string(kDir) + "/" + name);
+        {
+            std::string path = std::string(kDir) + "/" + name;
+            if (path != ownPath)
+                stale.push_back(path);
+        }
     }
     closedir(dir);
     for (const auto& path : stale)
@@ -169,7 +175,10 @@ int main(int argc, char** argv)
     mkdir(kRunDir, 0777);
 
     migrateLegacy();
-    removeOldNros();
+    // Without a known launcher path there is no safe way to tell it apart from
+    // an old install, so nothing is removed in that case.
+    if (argc > 0 && argv[0] && std::strncmp(argv[0], "sdmc:/", 6) == 0)
+        removeOldNros(argv[0]);
     applyStaged();
 
     int rc = 1;
