@@ -161,8 +161,8 @@ void removeOldNros(const std::string& ownPath)
 
 int main(int argc, char** argv)
 {
-    // hpak gets its own path as argv[1], so it can keep this launcher's version
-    // in step with its own (see hpak's syncLauncherVersion).
+    // hpak gets this launcher's path as argv[1], so hpak can replace the launcher
+    // during a self-update (see hpak's updateLauncher).
     std::string hpakArgs = kCurrent;
     if (argc > 0 && argv[0] && std::strncmp(argv[0], "sdmc:/", 6) == 0)
         hpakArgs += std::string(" ") + argv[0];

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1356,22 +1357,106 @@ static bool swapInFile(const std::string& staged, const std::string& finalPath, 
 
 static const char* kLauncherUrl = "https://github.com/ouncebrew/hpak/releases/latest/download/hpak.nro";
 
-// Replaces hpakldr with the build from the latest GitHub release, so the
-// launcher moves with hpak. Only the file that launched hpak (launcher) is
-// touched. The download is validated and swapped in with a backup, as with other
-// installs. Failures are logged and do not fail the hpak update.
+// NRO layout: the NRO header's `size` field is where the asset section ("ASET")
+// starts. Its NACP section holds DisplayVersion, a 16-byte string at NACP
+// offset 0x3060.
+static bool findNacp(FILE* f, long& nacpOff, size_t& nacpSize)
+{
+    unsigned char h[0x10] = {};
+    if (std::fseek(f, 0x10, SEEK_SET) != 0 || std::fread(h, 1, sizeof(h), f) != sizeof(h))
+        return false;
+    if (std::memcmp(h, "NRO0", 4) != 0)
+        return false;
+    uint32_t nroSize = 0;
+    std::memcpy(&nroSize, h + 8, 4);
+
+    unsigned char a[0x28] = {};
+    if (std::fseek(f, (long)nroSize, SEEK_SET) != 0 || std::fread(a, 1, sizeof(a), f) != sizeof(a))
+        return false;
+    if (std::memcmp(a, "ASET", 4) != 0)
+        return false;
+    uint64_t off = 0, sz = 0;
+    std::memcpy(&off, a + 0x18, 8);
+    std::memcpy(&sz, a + 0x20, 8);
+    nacpOff = (long)(nroSize + off);
+    nacpSize = (size_t)sz;
+    return nacpSize >= 0x3070;
+}
+
+// DisplayVersion of an NRO, or "" when the file has no readable NACP.
+static std::string nroDisplayVersion(const std::string& path)
+{
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f)
+        return {};
+    std::string out;
+    long off = 0;
+    size_t sz = 0;
+    if (findNacp(f, off, sz) && std::fseek(f, off + 0x3060, SEEK_SET) == 0)
+    {
+        char buf[0x11] = {};
+        if (std::fread(buf, 1, 0x10, f) == 0x10)
+            out = buf;
+    }
+    std::fclose(f);
+    return out;
+}
+
+// True when version a is strictly newer than b. Dotted numbers are compared
+// part by part; a missing part counts as 0.
+static bool versionNewer(const std::string& a, const std::string& b)
+{
+    auto parts = [](const std::string& v) {
+        std::vector<long> out;
+        std::stringstream ss(v);
+        std::string seg;
+        while (std::getline(ss, seg, '.'))
+            out.push_back(std::strtol(seg.c_str(), nullptr, 10));
+        return out;
+    };
+    const auto pa = parts(a);
+    const auto pb = parts(b);
+    const size_t n = std::max(pa.size(), pb.size());
+    for (size_t i = 0; i < n; i++)
+    {
+        long x = i < pa.size() ? pa[i] : 0;
+        long y = i < pb.size() ? pb[i] : 0;
+        if (x != y)
+            return x > y;
+    }
+    return false;
+}
+
+// Replaces the launcher (the file that launched hpak) with the build from the
+// latest GitHub release, so it moves with hpak. The launcher is only replaced
+// when the release carries a strictly newer DisplayVersion: "latest" can briefly
+// point at an older release, and the launcher must never go backwards. The
+// download is validated and swapped in with a backup. Failures are logged and
+// do not fail the hpak update.
 static void updateLauncher(const std::string& launcher, const std::string& tmpDir)
 {
     if (launcher.rfind("sdmc:/", 0) != 0)
         return;
+    // Without a readable installed version there is nothing to compare against.
+    const std::string installed = nroDisplayVersion(launcher);
+    if (installed.empty())
+        return;
+
     const std::string dl = tmpDir + "/hpakldr.new";
     std::remove(dl.c_str());
-    bool ok = downloadFileToDisk(kLauncherUrl, dl) && looksLikeNro(dl);
+    const bool downloaded = downloadFileToDisk(kLauncherUrl, dl) && looksLikeNro(dl);
+    const std::string offered = downloaded ? nroDisplayVersion(dl) : std::string();
+    if (offered.empty() || !versionNewer(offered, installed))
+    {
+        std::remove(dl.c_str());
+        brls::Logger::info("hpak/install: launcher kept at {} (release offers '{}')", installed, offered);
+        return;
+    }
+
     std::string err;
-    if (ok)
-        ok = swapInFile(dl, launcher, err);
+    const bool ok = swapInFile(dl, launcher, err);
     std::remove(dl.c_str());
-    brls::Logger::info("hpak/install: launcher update to '{}' {}", launcher, ok ? "ok" : "failed");
+    brls::Logger::info("hpak/install: launcher {} -> {} {}", installed, offered, ok ? "ok" : "failed");
 }
 
 bool StoreManager::installDirectOne(const std::string& name, float p0, float p1, ProgressCallback onProgress, std::string& err)
@@ -1505,9 +1590,10 @@ bool StoreManager::installDirectOne(const std::string& name, float p0, float p1,
 
             // Old install locations: sdmc:/switch/hpak.nro (listed by hbmenu)
             // and the switch/hpak/ copies that hpakldr now migrates into run/.
-            // The launcher may itself be installed as sdmc:/switch/hpak.nro, and
-            // it has just been updated; it must never be removed here.
-            if (launcherPath != "sdmc:/switch/hpak.nro")
+            // The launcher may itself be installed as sdmc:/switch/hpak.nro.
+            // Only removed when the launcher is known to live elsewhere: if its
+            // path was not received, this file might be the launcher.
+            if (!launcherPath.empty() && launcherPath != "sdmc:/switch/hpak.nro")
                 std::remove("sdmc:/switch/hpak.nro");
             std::remove("sdmc:/switch/hpak/hpak_main.nro");
             std::remove("sdmc:/switch/hpak/hpak_main.bin");
